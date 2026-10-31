@@ -10,6 +10,7 @@ static float dampingKd[2] = {0.01f, 0.0025f};
 // RID 10 follows DM_CAN.Control_Type; independent of serial control modes.
 static uint8_t damiaoMode[2] = {1, 1};
 static bool damiaoSavePending = false;
+static float mitRanges[2][3] = {{12.5f,30.0f,10.0f},{12.5f,30.0f,10.0f}};
 
 struct MitTraceSample { uint32_t us; float p, rawV, pidV, nextIq, measuredIq; };
 static MitTraceSample mitTrace[256];
@@ -17,6 +18,11 @@ static unsigned mitTraceCount = 0;
 static bool mitTraceArmed = false;
 
 void loadDamiaoConfig() {
+  const char* keys[2][3] = {{"dm_pm_a","dm_vm_a","dm_tm_a"},{"dm_pm_b","dm_vm_b","dm_tm_b"}};
+  for (unsigned a=0;a<2;++a) for (unsigned r=0;r<3;++r) {
+    float value=zeroPrefs.getFloat(keys[a][r],mitRanges[a][r]);
+    if (isfinite(value) && value>0 && value<=1000000.0f) mitRanges[a][r]=value;
+  }
   float positionLimit = zeroPrefs.getFloat("dm_pos_a", A_MAX_POS);
   if (!isnan(positionLimit) && positionLimit > 0) {
     aMaxPos = positionLimit; aMinPos = -positionLimit;
@@ -37,6 +43,9 @@ void loadDamiaoConfig() {
 }
 
 void saveDamiaoConfig() {
+  const char* keys[2][3] = {{"dm_pm_a","dm_vm_a","dm_tm_a"},{"dm_pm_b","dm_vm_b","dm_tm_b"}};
+  for (unsigned a=0;a<2;++a) for (unsigned r=0;r<3;++r)
+    zeroPrefs.putFloat(keys[a][r],mitRanges[a][r]);
   zeroPrefs.putFloat("dm_kd_a", dampingKd[0]);
   zeroPrefs.putFloat("dm_kd_b", dampingKd[1]);
   zeroPrefs.putFloat("dm_pos_a", aMaxPos);
@@ -101,7 +110,7 @@ void setAxisMitCommand(char axis, float p, float v, float kp, float kd, float to
   mitCommands[axis == 'A' ? 0 : 1] = {
       zerohero::boundedPosition(p, lower, upper),
       constrain(v, -maxVelocity, maxVelocity), constrain(kp, 0.0f, 500.0f),
-      constrain(kd, 0.0f, 5.0f), constrain(torque, -UpperMit::TMax, UpperMit::TMax)};
+      constrain(kd, 0.0f, 5.0f), constrain(torque, -mitRanges[mitAxisIndex(axis)][2], mitRanges[mitAxisIndex(axis)][2])};
   mode = AXIS_MODE_MIT;
   motor.updateTorqueControlType(TorqueControlType::foc_current);
   motor.updateMotionControlType(MotionControlType::torque);
@@ -145,7 +154,8 @@ static void sendMitFeedback(char axis) {
   bool asleep = axis == 'A' ? sleepA : sleepB;
   UpperMit::feedback(data, slave, ready && !asleep && !systemProtected,
                      pos, ready ? motor.shaftVelocity() : 0,
-                     ready && !asleep ? motor.current.q * kt : 0);
+                     ready && !asleep ? motor.current.q * kt : 0,
+                     mitRanges[mitAxisIndex(axis)][0], mitRanges[mitAxisIndex(axis)][1], mitRanges[mitAxisIndex(axis)][2]);
   if (ready && !asleep && !systemProtected && dampingActive[mitAxisIndex(axis)])
     data[0] = 0x20 | (slave & 15);
   canSendFrame(axis == 'A' ? CAN_A_FEEDBACK_ID : CAN_B_FEEDBACK_ID, data, 8);
@@ -171,9 +181,9 @@ static void sendMitParameter(char axis, uint8_t operation, uint8_t rid) {
     case 7: integer = master; break;
     case 8: integer = slave; break;
     case 10: integer = damiaoMode[mitAxisIndex(axis)]; break;
-    case 21: real = UpperMit::PMax; integerType = false; break;
-    case 22: real = UpperMit::VMax; integerType = false; break;
-    case 23: real = UpperMit::TMax; integerType = false; break;
+    case 21: real = mitRanges[mitAxisIndex(axis)][0]; integerType = false; break;
+    case 22: real = mitRanges[mitAxisIndex(axis)][1]; integerType = false; break;
+    case 23: real = mitRanges[mitAxisIndex(axis)][2]; integerType = false; break;
     default: return; // Do not acknowledge unsupported registers.
   }
   if (!integerType) memcpy(&integer, &real, sizeof(integer));
@@ -210,6 +220,16 @@ bool handleMitFrame(uint32_t id, const uint8_t* data, uint8_t dlc) {
     markCommunicationActivity();
     if (data[2] == UpperMit::Refresh) sendMitFeedback(axis);
     else if (data[2] == UpperMit::Read) sendMitParameter(axis, UpperMit::Read, data[3]);
+    else if (data[2] == UpperMit::Write && data[3]>=21 && data[3]<=23) {
+      float requested; memcpy(&requested,data+4,sizeof(requested));
+      float& range=mitRanges[mitAxisIndex(axis)][data[3]-21];
+      if (isfinite(requested) && requested>0 && requested<=1000000.0f && requested!=range) {
+        sleepAxis(axis);
+        resetMitAxis(axis);
+        range=requested;
+      }
+      sendMitParameter(axis,UpperMit::Write,data[3]);
+    }
     else if (data[2] == UpperMit::Write && data[3] == 10) {
       const uint32_t requested = uint32_t(data[4]) | (uint32_t(data[5]) << 8) |
           (uint32_t(data[6]) << 16) | (uint32_t(data[7]) << 24);
@@ -335,7 +355,7 @@ bool handleMitFrame(uint32_t id, const uint8_t* data, uint8_t dlc) {
         motor.motor_status == FOCMotorStatus::motor_ready) {
       if (wireMode == damiaoMode[index]) {
         if (wireMode == 1) {
-          UpperMit::Command c = UpperMit::unpack(data);
+          UpperMit::Command c = UpperMit::unpack(data, mitRanges[index][0], mitRanges[index][1], mitRanges[index][2]);
           setAxisMitCommand(axis, c.p, c.v, c.kp, c.kd, c.torque);
         } else {
           float first = 0, second = 0;

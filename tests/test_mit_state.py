@@ -155,6 +155,24 @@ int main() {
   assert(isinf(bMaxPos) && bMinPos<0); param[0]=4;
   aMaxPos=A_MAX_POS; aMinPos=A_MIN_POS; sleepA=false;
   param[2]=0x33; memset(param+4,0,4);
+  // Per-axis wire ranges: writes disable, invalid values echo unchanged.
+  for (unsigned r=0;r<3;++r) {
+    param[0]=4; param[2]=0x55; param[3]=21+r;
+    float range=float(r+1); memcpy(param+4,&range,4);
+    handleMitFrame(0x7ff,param,8);
+    assert(mitRanges[0][r]==range && sleepA && !mitEnabled[0]);
+    range=NAN; memcpy(param+4,&range,4); handleMitFrame(0x7ff,param,8);
+    memcpy(&range,reply+4,4); assert(range==float(r+1));
+  }
+  assert(mitRanges[1][0]==12.5f && mitRanges[1][1]==30 && mitRanges[1][2]==10);
+  uint8_t full[8]={255,255,255,255,255,255,255,255};
+  auto decoded=UpperMit::unpack(full,1,2,3);
+  assert(decoded.p==1 && decoded.v==2 && decoded.torque==3);
+  uint8_t encoded[8]; UpperMit::feedback(encoded,4,true,1,2,3,1,2,3);
+  assert(encoded[1]==255 && encoded[2]==255 && encoded[3]==255 && encoded[4]==255 && encoded[5]==255);
+  mitRanges[0][0]=12.5f; mitRanges[0][1]=30; mitRanges[0][2]=10;
+  param[2]=0x33;
+  sleepA=false; memset(param+4,0,4);
   int count = replies; param[3] = 0x7f; handleMitFrame(0x7ff, param, 8);
   assert(replies == count); // Unsupported register has no fabricated reply.
   assert(!handleMitFrame(1, control, 8));
@@ -302,3 +320,4 @@ class MitHandlerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -40,16 +40,16 @@ inline float signedCommand(uint32_t value, float maximum, unsigned bits) {
   if (value == middle - 1 || value == middle) return 0.0f;
   return decode(value, -maximum, maximum, bits);
 }
-inline Command unpack(const uint8_t* d) {
-  return {signedCommand((uint32_t(d[0]) << 8) | d[1], PMax, 16),
-          signedCommand((uint32_t(d[2]) << 4) | (d[3] >> 4), VMax, 12),
+inline Command unpack(const uint8_t* d, float pMax = PMax, float vMax = VMax, float tMax = TMax) {
+  return {signedCommand((uint32_t(d[0]) << 8) | d[1], pMax, 16),
+          signedCommand((uint32_t(d[2]) << 4) | (d[3] >> 4), vMax, 12),
           decode((uint32_t(d[3] & 15) << 8) | d[4], 0, 500, 12),
           decode((uint32_t(d[5]) << 4) | (d[6] >> 4), 0, 5, 12),
-          signedCommand((uint32_t(d[6] & 15) << 8) | d[7], TMax, 12)};
+          signedCommand((uint32_t(d[6] & 15) << 8) | d[7], tMax, 12)};
 }
-inline void feedback(uint8_t* d, uint8_t slave, bool enabled, float p, float v, float t) {
-  uint32_t pu = encode(p, -PMax, PMax, 16), vu = encode(v, -VMax, VMax, 12),
-           tu = encode(t, -TMax, TMax, 12);
+inline void feedback(uint8_t* d, uint8_t slave, bool enabled, float p, float v, float t, float pMax = PMax, float vMax = VMax, float tMax = TMax) {
+  uint32_t pu = encode(p, -pMax, pMax, 16), vu = encode(v, -vMax, vMax, 12),
+           tu = encode(t, -tMax, tMax, 12);
   d[0] = (enabled ? 0x10 : 0) | (slave & 15);
   d[1] = pu >> 8; d[2] = pu;
   d[3] = vu >> 4; d[4] = ((vu & 15) << 4) | (tu >> 8); d[5] = tu;
