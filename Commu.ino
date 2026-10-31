@@ -1,6 +1,9 @@
 #include "Globals.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/task.h>
+#include <esp_heap_caps.h>
+#include <UpperIpcStack.h>
 
 // ============================================================
 // 通信对象和接收缓冲
@@ -68,7 +71,17 @@ class RxCallbacks : public BLECharacteristicCallbacks {
 void setupBLE() {
   bleCommands = xQueueCreate(8, COMMAND_MAX_LENGTH + 1);
   if (!bleCommands) { Serial.println("BLE queue allocation failed"); return; }
+  // Startup-only diagnostics: distinguish prior heap damage from the SDK's
+  // IPC stack exhaustion during Bluetooth interrupt allocation.
+  TaskHandle_t ipc0 = xTaskGetHandle("ipc0");
+  Serial.printf("BLE init: ipc0_stack=%u, heap_ok=%d, ipc0_stack_free=%u bytes\n",
+                (unsigned)upperIpcStackBytes(0),
+                heap_caps_check_integrity_all(true),
+                ipc0 ? (unsigned)uxTaskGetStackHighWaterMark(ipc0) : 0U);
   BLEDevice::init(DEVICE_NAME);
+  Serial.printf("BLE initialized: heap_ok=%d, ipc0_stack_free=%u bytes\n",
+                heap_caps_check_integrity_all(true),
+                ipc0 ? (unsigned)uxTaskGetStackHighWaterMark(ipc0) : 0U);
 
   bleServer = BLEDevice::createServer();
   bleServer->setCallbacks(new ServerCallbacks());

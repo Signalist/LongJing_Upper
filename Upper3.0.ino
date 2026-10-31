@@ -94,7 +94,7 @@ void setup()
   Serial.println();
   Serial.println("ESP32-S3 WAKEUP");
   Serial.println("BLE OTA OFF.");
-  Serial.println("FAULT N STOP OFF.");
+  Serial.println("CURRENT_SENSE_FIX_V1: sleep-zero calibration and current-sense guard enabled.");
 
   // Upper3.0 avoids GPIO35-37 and strapping GPIO45-46.
   // MS8313 nSLEEP has an external pulldown; HIGH still means awake.
@@ -119,6 +119,7 @@ void setup()
   Serial.println("V");
 
   // Encoder 串口通信与初始化，打印初始角度
+  Serial.println("ZEROHERO: 03_MT6701_OfficialSSI, MODE2/1MHz/16bit, continuous turns");
   Serial.println("Initializing snesors...");
   spiBus.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI);
   delay(100);
@@ -139,6 +140,10 @@ void setup()
 
   // Driver 初始化
   Serial.println("Initializing drivers...");
+  // Calibrate the ADC zero with the bridges disabled. Each motor is woken
+  // independently only after its zero offset has been validated.
+  Serial.println("Drivers A/B asleep for zero-current calibration");
+  delay(100);
   setupDriver(driverA);
   setupDriver(driverB);
   Serial.println("PWM available");
@@ -146,10 +151,22 @@ void setup()
   // Motor 初始化
   Serial.println("Initializing motors...");
 
-  bool motorAReady = setupMotor(motorA, driverA, sensorA, currentSenseA, A_MAX_VEL,
+  // Re-run direction and electrical-zero calibration on this board every boot.
+  // Never copy the other board's measured direction/electrical-zero constants.
+  motorA.sensor_direction = Direction::UNKNOWN;
+  motorA.zero_electric_angle = NOT_SET;
+  motorB.sensor_direction = Direction::UNKNOWN;
+  motorB.zero_electric_angle = NOT_SET;
+  currentSenseB.skip_align = false; // This board must verify its own phase order/polarity.
+  motorA.voltage_sensor_align = MOTOR_A_ALIGN_VOLTAGE;
+  Serial.print("A alignment voltage=");
+  Serial.print(motorA.voltage_sensor_align, 2);
+  Serial.println("V");
+
+  bool motorAReady = setupMotor(motorA, driverA, sensorA, currentSenseA, aMaxVel,
                                 A_VELOCITY_PID_DEFAULT, A_POSITION_PID_DEFAULT,
                                 A_CURRENT_PID_DEFAULT);
-  bool motorBReady = setupMotor(motorB, driverB, sensorB, currentSenseB, B_MAX_VEL,
+  bool motorBReady = setupMotor(motorB, driverB, sensorB, currentSenseB, bMaxVel,
                                 B_VELOCITY_PID_DEFAULT, B_POSITION_PID_DEFAULT,
                                 B_CURRENT_PID_DEFAULT);
   // Keep both bridges asleep while communication services start.
@@ -171,7 +188,7 @@ void setup()
   motorA.controller = MotionControlType::angle;
   motorB.controller = MotionControlType::angle;
 
-  Serial.println("Closed-loop available");
+  Serial.println(motorAReady && motorBReady ? "Closed-loop initialized" : "Closed-loop unavailable: motor initialization incomplete");
   
   // Start closed-loop control by holding the post-calibration position rather
   // than immediately chasing an old zero offset stored in flash.
@@ -183,7 +200,7 @@ void setup()
   motorB.PID_angle.reset();
   motorA.PID_velocity.reset();
   motorB.PID_velocity.reset();
-  Serial.println("Motors under control");
+  Serial.println("Motor target setup complete");
 
   // 无线通信初始化
   Serial.println("Initializing communicators...");
@@ -191,9 +208,28 @@ void setup()
   setupWiFi();
   setupCAN();
 
-  // Calibration needs an awake bridge; restore hold only after setup finishes.
-  if (motorAReady) wakeAxis('A');
-  if (motorBReady) wakeAxis('B');
+#if INIT_DIAGNOSTIC_ONLY || !AUTO_WAKE_ON_BOOT
+  sleepAllAxis();
+  Serial.println("BOOT_SLEEP: both axes sleep; automatic homing disabled.");
+#else
+  // After successful initialization, hold measured positions without homing.
+  // CAN motion still requires its own explicit FC authorization.
+  if (motorAReady && motorBReady) {
+    bool wakeAReady = wakeAxis('A');
+    bool wakeBReady = wakeAxis('B');
+    if (wakeAReady && wakeBReady) {
+      // wakeAxis already holds each measured position.
+      Serial.println("BOOT_AWAKE: A/B hold current positions.");
+    } else {
+      sleepAllAxis();
+      Serial.println("ERR, BOOT_ALL0_WAKE_FAILED");
+    }
+  } else {
+    sleepAllAxis();
+    Serial.println("ERR, BOOT_ALL0_INIT_FAILED");
+  }
+
+#endif
 
   // 广播ready以及重要参数
   broadcastMsg(motorAReady && motorBReady ? "System all ready." : "System degraded: FOC initialization failed.");
@@ -206,6 +242,7 @@ void setup()
 
 void loop()
 {
+  handleCurrentDiagnostics();
   static uint32_t lastDotTime = 0;
   static uint32_t lastRunTime = 0;
   static uint32_t lastStatTime = 0;

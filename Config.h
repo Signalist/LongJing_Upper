@@ -12,6 +12,7 @@
 
 // 是否打开蓝牙
 #define ENABLE_BLE                 1
+#define INIT_DIAGNOSTIC_ONLY       0   // Normal control with current-sense protection
 
 // 1 = 启用 nFAULT / VON 故障检测与保护
 // 0 = 关闭故障检测，程序忽略故障并持续运行
@@ -29,7 +30,7 @@
 
 // // 0 = 上电后保持 SLEEP，需要 WAKE 指令才允许运动
 // // 1 = 上电后自动 WAKE
-// #define AUTO_WAKE_ON_BOOT          0
+#define AUTO_WAKE_ON_BOOT          1
 
 // ============================================================
 // 电机参数和控制限制
@@ -40,9 +41,9 @@
 #define MOTOR_B_POLE_PAIRS         7
 
 // 
-#define POWER_SUPPLY_VOLTAGE       12.0f
+#define POWER_SUPPLY_VOLTAGE       12.0f      // 实际母线供电
 #define FOC_VOLTAGE_LIMIT_DEFAULT  12.0f      // 初始 VF
-#define FOC_VOLTAGE_LIMIT_MAX      12.0f
+#define FOC_VOLTAGE_LIMIT_MAX      15.0f      // VF 参数允许设置的上限，不代表实际供电
 #define PWM_FREQUENCY              25000
 
 // 3510 motor parameters used by SimpleFOC current and motion control (axis A)
@@ -50,6 +51,7 @@
 #define MOTOR_A_KV_RATING          45.0f      // rpm/V
 #define MOTOR_A_LQ                 0.00395f   // H
 #define MOTOR_A_LD                 0.00395f   // H
+#define MOTOR_A_ALIGN_VOLTAGE      3.00f      // V, reduced for replacement motor; validate alignment current
 
 // 2804 motor parameters used by SimpleFOC current and motion control (axis B)
 #define MOTOR_B_PHASE_RESISTANCE   2.55f      // Ohm, phase resistance (line-to-line is about 5.1 Ohm)
@@ -71,7 +73,7 @@
 static constexpr float A_VELOCITY_PID_DEFAULT[3] = {0.10f, 0.20f, 0.0f};
 static constexpr float B_VELOCITY_PID_DEFAULT[3] = {0.10f, 0.20f, 0.0f};
 
-static constexpr float A_POSITION_PID_DEFAULT[3] = {50.0f, 2.0f, 10.0f};
+static constexpr float A_POSITION_PID_DEFAULT[3] = {16.0f, 0.0f, 0.0f};
 static constexpr float B_POSITION_PID_DEFAULT[3] = {30.0f, 4.0f, 2.0f};
 
 static constexpr float A_CURRENT_PID_DEFAULT[3] = {3.0f, 300.0f, 0.0f};
@@ -82,10 +84,12 @@ static constexpr float B_CURRENT_PID_DEFAULT[3] = {3.0f, 300.0f, 0.0f};
 #define B_MAX_VEL                  6.28f
 
 // 位置软限位，单位 rad，相对于零位
-#define A_MIN_POS                   0.0f
-#define A_MAX_POS                   6.28318530718f
-#define B_MIN_POS                   0.0f
-#define B_MAX_POS                   6.28318530718f
+// Continuous bounds from current Upper2.0; verify on this mechanism.
+// MIT wire position remains +/-12.5 rad for compatibility with DM_CAN.py.
+#define A_MIN_POS                  -7.2f
+#define A_MAX_POS                   7.2f
+#define B_MIN_POS                  (-INFINITY)
+#define B_MAX_POS                  INFINITY
 
 // 母线电压保护阈值
 #define VON_MIN                    8.0f
@@ -209,3 +213,15 @@ static constexpr float B_CURRENT_PID_DEFAULT[3] = {3.0f, 300.0f, 0.0f};
 #define COMMAND_MAX_LENGTH 192
 static_assert(CAN_COMMAND_ID <= 0x7FF && CAN_REPLY_ID <= 0x7FF &&
               CAN_COMMAND_ID != CAN_REPLY_ID, "CAN IDs must be distinct standard IDs");
+
+// Follow Joint1-3: control 01/02/03, feedback 11/12/13 (hex).
+#define CAN_A_CONTROL_ID 0x04
+#define CAN_B_CONTROL_ID 0x05
+#define CAN_A_FEEDBACK_ID 0x14
+#define CAN_B_FEEDBACK_ID 0x15
+#define AXIS_MODE_MIT 3
+// Nominal N.m per q-axis ampere, estimate only: calibrate with measured torque.
+#define MOTOR_A_TORQUE_CONSTANT (9.549296586f / MOTOR_A_KV_RATING)
+#define MOTOR_B_TORQUE_CONSTANT (9.549296586f / MOTOR_B_KV_RATING)
+static_assert(CAN_A_CONTROL_ID != CAN_B_CONTROL_ID && CAN_A_FEEDBACK_ID != CAN_B_FEEDBACK_ID,
+              "MIT CAN IDs must be distinct");

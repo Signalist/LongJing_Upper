@@ -2,7 +2,7 @@
 
 // ============================================================
 // MT6701 SSI 编码器类
-// 作用：以 24bit SSI 帧读取 MT6701，取前 14bit 角度
+// Official SimpleFOC MT6701 SSI framing: MODE2, 16 bits, discard leading bit.
 // ============================================================
 
 MT6701SSI::MT6701SSI(uint8_t csPin, SPIClass* spiBus) {
@@ -38,8 +38,7 @@ void MT6701SSI::init() {
 }
 
 float MT6701SSI::getSensorAngle() {
-  uint32_t raw = readRaw24();
-  uint16_t angle14 = (raw >> 10) & 0x3FFF;
+  uint16_t angle14 = zerohero::officialAngle((uint16_t)readRaw24());
   return ((float)angle14 / 16384.0f) * _2PI;
 }
 
@@ -71,15 +70,6 @@ void MT6701SSI::update() {
     _unwrapPrevious = candidate;
     _unwrapHasSample = true;
   } else {
-    if (_calibrationUnwrap) {
-      if (_unwrapHasSample) {
-        _unwrapAngle += wrappedAngleDelta(candidate, _unwrapPrevious);
-      } else {
-        _unwrapAngle = candidate;
-        _unwrapHasSample = true;
-      }
-      _unwrapPrevious = candidate;
-    }
     uint32_t elapsed = now - _velocityTimestamp;
     if (_hasVelocitySample &&
         elapsed >= (uint32_t)(min_elapsed_time * 1000000.0f)) {
@@ -91,11 +81,10 @@ void MT6701SSI::update() {
     _angle = candidate;
   }
 
-  // Keep the base fields coherent for diagnostics, while never accumulating
-  // full_rotations in this variant.
+  // SimpleFOC Sensor pattern: separate integer revolutions and single-turn angle.
+  full_rotations = zerohero::rotationsAfterSample(angle_prev, _angle, full_rotations);
   angle_prev = _angle;
   angle_prev_ts = now;
-  full_rotations = 0;
 }
 
 float MT6701SSI::getMechanicalAngle() {
@@ -103,11 +92,11 @@ float MT6701SSI::getMechanicalAngle() {
 }
 
 float MT6701SSI::getAngle() {
-  return _calibrationUnwrap ? _unwrapAngle : _angle;
+  return (float)full_rotations * _2PI + _angle;
 }
 
 double MT6701SSI::getPreciseAngle() {
-  return (double)getAngle();
+  return (double)full_rotations * (double)_2PI + (double)_angle;
 }
 
 float MT6701SSI::getVelocity() {
@@ -115,30 +104,36 @@ float MT6701SSI::getVelocity() {
 }
 
 int32_t MT6701SSI::getFullRotations() {
-  return 0;
+  return full_rotations;
 }
 
 void MT6701SSI::setCalibrationUnwrap(bool enabled) {
   _calibrationUnwrap = enabled;
-  _unwrapAngle = _angle;
-  _unwrapPrevious = _angle;
-  _unwrapHasSample = true;
+  // Do not reset the continuous coordinate at the calibration/runtime boundary.
 }
 
 uint32_t MT6701SSI::readRaw24() {
-  SPISettings settings(1000000, MSBFIRST, SPI_MODE0);
+  SPISettings settings(1000000, MSBFIRST, SPI_MODE2);
 
   _spiBus->beginTransaction(settings);
   digitalWrite(_csPin, LOW);
 
-  uint8_t b0 = _spiBus->transfer(0x00);
-  uint8_t b1 = _spiBus->transfer(0x00);
-  uint8_t b2 = _spiBus->transfer(0x00);
+  uint16_t word = _spiBus->transfer16(0x0000);
 
   digitalWrite(_csPin, HIGH);
   _spiBus->endTransaction();
 
-  return ((uint32_t)b0 << 16) | ((uint32_t)b1 << 8) | b2;
+  return word; // Compatibility name readRaw24; actual transaction is 16 bits.
+}
+
+uint32_t MT6701SSI::readDiagnosticFrame() {
+  _spiBus->beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE2));
+  digitalWrite(_csPin, LOW);
+  const uint16_t high = _spiBus->transfer16(0);
+  const uint16_t low = _spiBus->transfer16(0);
+  digitalWrite(_csPin, HIGH);
+  _spiBus->endTransaction();
+  return (uint32_t(high) << 16) | low;
 }
 
 // ============================================================

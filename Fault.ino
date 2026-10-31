@@ -38,6 +38,7 @@ bool hasAnyCurrentFault() {
 
 String getFaultBriefText() {
   if (!hasAnyFaultLatch() && !hasAnyCurrentFault()) {
+    if (!currentSenseA.healthy() || !currentSenseB.healthy()) return "CURRENT_SENSE";
     return "Perfect";
   }
 
@@ -65,6 +66,8 @@ String getFaultBriefText() {
 
 
 String getAxisFaultBriefText(char axis) {
+  if ((axis == 'A' && !currentSenseA.healthy()) ||
+      (axis == 'B' && !currentSenseB.healthy())) return "CURRENT_SENSE";
   if (axis == 'A') {
     if (currentFaultA || latchFaultA) return "A";
   } else if (axis == 'B') {
@@ -122,6 +125,19 @@ String getFaultInfo() {
 
   String msg = "";
 
+  // Always expose the physical active-low pins for diagnostics, even when
+  // automatic fault latching/protection is disabled in Config.h.
+  msg += "A_nFAULT_raw=";
+  msg += (digitalRead(PIN_A_FAULT) == HIGH ? "HIGH" : "LOW");
+  msg += ", B_nFAULT_raw=";
+  msg += (digitalRead(PIN_B_FAULT) == HIGH ? "HIGH" : "LOW");
+  msg += ", Fault_check=";
+#if ENABLE_FAULT_CHECK
+  msg += "ENABLED, ";
+#else
+  msg += "DISABLED, ";
+#endif
+
   msg += "Fault_latch=";
   if (!hasAnyFaultLatch()) {
     msg += "NONE";
@@ -159,11 +175,17 @@ String getFaultInfo() {
   msg += ", Von_current=";
   msg += String(readVonVoltage(), 2);
 
+  msg += String(", A_current_sense=") + currentSenseA.faultText();
+  msg += String(", B_current_sense=") + currentSenseB.faultText();
+
   return msg;
 }
 
 
 String clearFaultLatch() {
+  if (!currentSenseA.healthy() || !currentSenseB.healthy()) {
+    return "ERR, CLEARFAULT_DENIED, CURRENT_SENSE_INVALID, REBOOT_AFTER_REPAIR";
+  }
 #if ENABLE_FAULT_CHECK
   updateFaultLatch();
 

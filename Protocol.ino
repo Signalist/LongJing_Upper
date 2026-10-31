@@ -102,8 +102,7 @@ String getStatusText() {
   msg += String(readVonVoltage(), 2);
   msg += ", Vfoc=";
   msg += String(Vfoc, 4);
-  msg += ", Ifoc=";
-  msg += String(Ifoc, 4);
+  msg += ", IfocA=" + String(IfocA, 4) + ", IfocB=" + String(IfocB, 4);
   msg += ", Fault=";
   msg += getFaultBriefText();
   msg += ", \n";
@@ -119,11 +118,31 @@ String getStatusText() {
 
   msg += ", WIFI=";
   msg += getWifiBriefText();
-  msg += ", " + getCanInfo();
+  String canBrief = getCanInfo();
+  int canDetails = canBrief.indexOf(',');
+  msg += ", " + (canDetails < 0 ? canBrief : canBrief.substring(0, canDetails));
 
   return msg;
 }
 
+
+void armMitTrace(uint8_t source) {
+  if (!sleepA || !sleepB) { sendReply(source, "ERR, TRACE_REQUIRES_FD"); return; }
+  mitTraceCount=0; mitTraceArmed=true;
+  sendReply(source, "OK, TRACEB_ARMED");
+}
+
+void dumpMitTrace(uint8_t source) {
+  if (!sleepA || !sleepB) { sendReply(source, "ERR, TRACE_REQUIRES_FD"); return; }
+  mitTraceArmed=false;
+  sendReply(source, "TRACEB,us,p_rad,vraw_rad_s,vpid_rad_s,next_iq_A,measured_iq_A");
+  for (unsigned i=0; i<mitTraceCount; ++i) {
+    const MitTraceSample& s=mitTrace[i];
+    sendReply(source,String("TRACEB,")+String(s.us)+","+String(s.p,6)+","+
+        String(s.rawV,6)+","+String(s.pidV,6)+","+String(s.nextIq,6)+","+String(s.measuredIq,6));
+  }
+  sendReply(source,String("TRACEB_END,")+String(mitTraceCount));
+}
 
 String getSingleAxisStatus(char axis) {
   updateFaultLatch();
@@ -157,9 +176,9 @@ String getSingleAxisStatus(char axis) {
     limit = getAxisLimitText(limitAUpper, limitALower);
     sleep = (sleepA ? "YES" : "NO");
     fault = getAxisFaultBriefText('A');
-    maxPos = A_MAX_POS;
-    minPos = A_MIN_POS;
-    maxVel = A_MAX_VEL;
+    maxPos = aMaxPos;
+    minPos = aMinPos;
+    maxVel = aMaxVel;
   } else if (axis == 'B') {
     prefix = "B";
     pos = getRelativePosB();
@@ -173,9 +192,9 @@ String getSingleAxisStatus(char axis) {
     limit = getAxisLimitText(limitBUpper, limitBLower);
     sleep = (sleepB ? "YES" : "NO");
     fault = getAxisFaultBriefText('B');
-    maxPos = B_MAX_POS;
-    minPos = B_MIN_POS;
-    maxVel = B_MAX_VEL;
+    maxPos = bMaxPos;
+    minPos = bMinPos;
+    maxVel = bMaxVel;
   } else {
     return "ERR, UNKNOWN_AXIS";
   }
@@ -211,7 +230,7 @@ String getSingleAxisStatus(char axis) {
   msg += ", " + prefix + "_MAX_VEL=";
   msg += String(maxVel, 4);
   msg += ", " + prefix + "_MAX_IQ=";
-  msg += String(Ifoc, 4);
+  msg += String(axis == 'A' ? IfocA : IfocB, 4);
   msg += ", \n";
 
   msg += prefix + "_limit=";
@@ -275,17 +294,23 @@ String getCommInfo() {
 
 
 String getCurrentInfo() {
-  PhaseCurrent_s currentA = currentSenseA.getPhaseCurrents();
-  PhaseCurrent_s currentB = currentSenseB.getPhaseCurrents();
-  String msg = "";
-
-  msg += "A_iu=" + String(currentA.a, 4);
-  msg += ", A_iv=" + String(currentA.b, 4);
-  msg += ", A_iw=" + String(-currentA.a - currentA.b, 4);
-  msg += "\nB_iu=" + String(currentB.a, 4);
-  msg += ", B_iv=" + String(currentB.b, 4);
-  msg += ", B_iw=" + String(-currentB.a - currentB.b, 4);
-
+  String msg;
+  for (char axis : {'A', 'B'}) {
+    UpperCurrentSense& sense = axis == 'A' ? currentSenseA : currentSenseB;
+    if (axis == 'B') msg += "\n";
+    if (!sense.initialized || !sense.params) {
+      msg += String(axis) + "_current=NOT_INITIALIZED";
+      continue;
+    }
+    PhaseCurrent_s phase = sense.getPhaseCurrents();
+    if (!sense.healthy()) {
+      msg += String(axis) + "_current=INVALID," + sense.faultText();
+      continue;
+    }
+    msg += String(axis) + "_iu=" + String(_isset(sense.pinA) ? phase.a : -phase.b - phase.c, 4);
+    msg += String(", ") + axis + "_iv=" + String(_isset(sense.pinB) ? phase.b : -phase.a - phase.c, 4);
+    msg += String(", ") + axis + "_iw=" + String(_isset(sense.pinC) ? phase.c : -phase.a - phase.b, 4);
+  }
   return msg;
 }
 
@@ -294,19 +319,19 @@ String getLimitInfo() {
   String msg = "";
 
   msg += "A_MAX_VEL=";
-  msg += String(A_MAX_VEL, 4);
+  msg += String(aMaxVel, 4);
   msg += ", A_MIN_POS=";
-  msg += String(A_MIN_POS, 4);
+  msg += (isinf(aMinPos) ? String(aMinPos < 0 ? "-inf" : "inf") : String(aMinPos, 4));
   msg += ", A_MAX_POS=";
-  msg += String(A_MAX_POS, 4);
+  msg += (isinf(aMaxPos) ? String(aMaxPos < 0 ? "-inf" : "inf") : String(aMaxPos, 4));
   msg += ",\n";
 
   msg += "B_MAX_VEL=";
-  msg += String(B_MAX_VEL, 4);
+  msg += String(bMaxVel, 4);
   msg += ", B_MIN_POS=";
-  msg += String(B_MIN_POS, 4);
+  msg += (isinf(bMinPos) ? String(bMinPos < 0 ? "-inf" : "inf") : String(bMinPos, 4));
   msg += ", B_MAX_POS=";
-  msg += String(B_MAX_POS, 4);
+  msg += (isinf(bMaxPos) ? String(bMaxPos < 0 ? "-inf" : "inf") : String(bMaxPos, 4));
   msg += ",\n";
 
   msg += "VON_MIN=";
@@ -468,6 +493,16 @@ void handleCommand(String cmd, uint8_t source) {
     return;
   }
 
+  if (upperCmd == "REINIT") {
+    sleepAllAxis();
+    sendReply(source, "REINIT, START");
+    if (source == 3) flushCanTx(100);
+    bool ok = reinitializeMotors();
+    sendReply(source, ok ? "OK, REINIT, AWAKE" : "ERR, REINIT_FAILED, SLEEP");
+    return;
+  }
+  if (upperCmd == "TRACEB ARM") { armMitTrace(source); return; }
+  if (upperCmd == "TRACEB?") { dumpMitTrace(source); return; }
   if (upperCmd == "STAT?") {
     sendReply(source, getStatusText());
     return;
@@ -484,6 +519,30 @@ void handleCommand(String cmd, uint8_t source) {
   }
 
 
+  if (upperCmd == "ZH?") {
+    const float relativeA = getRelativePosA();
+    const float relativeB = getRelativePosB();
+    String msg = "ZEROHERO=03_MT6701_OfficialSSI";
+    msg += ", BUILD=AB_MULTITURN_LIMITS_V2, POSITION_MODE=MULTITURN";
+    msg += ", A_single=" + String(sensorA.getMechanicalAngle(), 6);
+    msg += ", A_cont=" + String(sensorA.getAngle(), 6);
+    msg += ", A_turns=" + String(sensorA.getFullRotations());
+    msg += ", A_dir=" + String((int)motorA.sensor_direction);
+    msg += ", A_ezero=" + String(motorA.zero_electric_angle, 6);
+    msg += ", B_single=" + String(sensorB.getMechanicalAngle(), 6);
+    msg += ", B_cont=" + String(sensorB.getAngle(), 6);
+    msg += ", B_turns=" + String(sensorB.getFullRotations());
+    msg += ", B_dir=" + String((int)motorB.sensor_direction);
+    msg += ", B_ezero=" + String(motorB.zero_electric_angle, 6);
+    // Raw sensor turns include calibration; use rel_pos for command coordinates.
+    msg += ", A_rel_pos=" + String(relativeA, 6);
+    msg += ", B_rel_pos=" + String(relativeB, 6);
+    msg += ", A_control_turns=" + String((int)(relativeA / _2PI));
+    msg += ", B_control_turns=" + String((int)(relativeB / _2PI));
+    sendReply(source, msg);
+    return;
+  }
+
   if (upperCmd == "ENC?") {
     String msg = "";
     msg += "sensorA=";
@@ -491,6 +550,13 @@ void handleCommand(String cmd, uint8_t source) {
     msg += ", sensorB=";
     msg += String(sensorB.getSensorAngle(), 6);
     sendReply(source, msg);
+    return;
+  }
+
+  if (upperCmd == "SSI?") {
+    if (!sleepA || !sleepB) { sendReply(source, "ERR, SSI_REQUIRES_FD"); return; }
+    sendReply(source, String("SSI_RAW32,A=") + String(sensorA.readDiagnosticFrame(), HEX) +
+                     ",B=" + String(sensorB.readDiagnosticFrame(), HEX));
     return;
   }
 
@@ -509,8 +575,54 @@ void handleCommand(String cmd, uint8_t source) {
     return;
   }
 
+  if (upperCmd == "REBOOT") {
+    // Put both bridges in a safe state before restarting the ESP32. Give the
+    // selected transport time to send the acknowledgement first.
+    sleepAllAxis();
+    sendReply(source, "OK, REBOOT");
+
+    if (source == 0) {
+      Serial.flush();
+    } else if (source == 3) {
+      flushCanTx(100);
+    }
+
+    delay(100);
+    ESP.restart();
+    return;
+  }
+
   if (upperCmd == "LIMIT?") {
     sendReply(source, getLimitInfo());
+    return;
+  }
+
+  if (upperCmd.startsWith("ALIMIT")) {
+    float lower, upper;
+    float amplitude;
+    if (parseCommandNumber(rawCmd.substring(6), amplitude)) {
+      if (!(amplitude > 0)) { sendReply(source, "ERR, ALIMIT_REQUIRES_POSITIVE_AMPLITUDE"); return; }
+      lower = -amplitude; upper = amplitude;
+    } else if (!position_limits::parse(rawCmd.substring(6).c_str(), lower, upper)) {
+      sendReply(source, "ERR, ALIMIT_FORMAT, USE_ALIMIT<positive_amplitude>");
+      return;
+    }
+    sendReply(source, setAPositionLimits(lower, upper));
+    return;
+  }
+
+  if (upperCmd == "ADC?") {
+    sendReply(source, getCurrentDiagnosticInfo());
+    return;
+  }
+
+  if (upperCmd == "ADCTESTB") {
+    sendReply(source, testCurrentZeroVector());
+    return;
+  }
+
+  if (upperCmd == "DIAGB_HIGH" || upperCmd == "DIAGB_PWM") {
+    sendReply(source, startCurrentVoltageTest(upperCmd == "DIAGB_PWM"));
     return;
   }
 
@@ -524,6 +636,17 @@ void handleCommand(String cmd, uint8_t source) {
     return;
   }
 
+  if (upperCmd == "IFA?" || upperCmd == "IFB?") {
+    sendReply(source, upperCmd.substring(0,3) + "=" + String(upperCmd[2] == 'A' ? IfocA : IfocB, 4)); return;
+  }
+  if (upperCmd.startsWith("IFA") || upperCmd.startsWith("IFB")) {
+    float value;
+    if (!parseCommandNumber(upperCmd.substring(3), value) || value < 0 || value > FOC_CURRENT_LIMIT_MAX) {
+      sendReply(source, "ERR, IF_RANGE"); return;
+    }
+    (upperCmd[2] == 'A' ? IfocA : IfocB) = value;
+    applyIfoc(); sendReply(source, "OK, " + upperCmd.substring(0,3) + "=" + String(value,4)); return;
+  }
   if (upperCmd == "IF?") {
     sendReply(source, getIfocInfo());
     return;
@@ -635,6 +758,13 @@ void handleCommand(String cmd, uint8_t source) {
     return;
   }
 
+  if (upperCmd == "REBASEA+1" || upperCmd == "REBASEA-1" ||
+      upperCmd == "REBASEB+1" || upperCmd == "REBASEB-1") {
+    sendReply(source, rebaseRuntimeTurn(upperCmd.charAt(6),
+                                      upperCmd.charAt(7) == '+' ? 1 : -1));
+    return;
+  }
+
   if (upperCmd == "ZERO!") {
     sendReply(source, setCurrentPositionAsZero('X'));
     return;
@@ -655,68 +785,6 @@ void handleCommand(String cmd, uint8_t source) {
     allTargetZero(source);
     return;
   }
-
-  if (upperCmd == "SLEEP") {
-    sleepAllAxis();
-    sendReply(source, "OK, SLEEP");
-    return;
-  }
-
-  if (upperCmd == "SLEEPA") {
-    sleepAxis('A');
-    sendReply(source, "OK, SLEEPA");
-    return;
-  }
-
-  if (upperCmd == "SLEEPB") {
-    sleepAxis('B');
-    sendReply(source, "OK, SLEEPB");
-    return;
-  }
-
-
-  if (upperCmd == "WAKE") {
-    if (!canWakeNow()) {
-      sendReply(source, "ERR, WAKE_DENIED, USE_FAULT?_AND_CLEARFAULT");
-      return;
-    }
-
-    if (wakeAllAxis()) {
-      sendReply(source, "OK, WAKE");
-    } else {
-      sendReply(source, "ERR, WAKE_FAILED");
-    }
-    return;
-  }
-
-  if (upperCmd == "WAKEA") {
-    if (!canWakeNow()) {
-      sendReply(source, "ERR, WAKEA_DENIED, USE_FAULT?_AND_CLEARFAULT");
-      return;
-    }
-
-    if (wakeAxis('A')) {
-      sendReply(source, "OK, WAKEA");
-    } else {
-      sendReply(source, "ERR, WAKEA_FAILED");
-    }
-    return;
-  }
-
-  if (upperCmd == "WAKEB") {
-    if (!canWakeNow()) {
-      sendReply(source, "ERR, WAKEB_DENIED, USE_FAULT?_AND_CLEARFAULT");
-      return;
-    }
-
-    if (wakeAxis('B')) {
-      sendReply(source, "OK, WAKEB");
-    } else {
-      sendReply(source, "ERR, WAKEB_FAILED");
-    }
-    return;
-  }
-
 
   if (upperCmd.startsWith("VF") && upperCmd.length() > 2) {
     float value;

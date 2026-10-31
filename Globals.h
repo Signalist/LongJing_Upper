@@ -1,6 +1,12 @@
 #pragma once
+float getMitRawVelocity(char axis);
 
 #include "Config.h"
+#include "zerohero_angle.h"
+#include "position_limits.h"
+#include "UpperCurrentSense.h"
+void armMitTrace(uint8_t source);
+void dumpMitTrace(uint8_t source);
 void runAxisControl(BLDCMotor& motor,
                     bool axisSleep,
                     uint8_t axisMode,
@@ -25,6 +31,7 @@ class MT6701SSI : public Sensor {
     float getVelocity() override;
     int32_t getFullRotations() override;
     void setCalibrationUnwrap(bool enabled);
+    uint32_t readDiagnosticFrame();
 
   private:
     uint8_t _csPin;
@@ -58,8 +65,8 @@ extern BLDCDriver3PWM driverB;
 extern BLDCMotor motorA;
 extern BLDCMotor motorB;
 
-extern InlineCurrentSense currentSenseA;
-extern InlineCurrentSense currentSenseB;
+extern UpperCurrentSense currentSenseA;
+extern UpperCurrentSense currentSenseB;
 
 extern Preferences zeroPrefs;
 
@@ -157,7 +164,7 @@ float getRelativePosB();
 float getAbsoluteTargetA(float relativeTarget);
 float getAbsoluteTargetB(float relativeTarget);
 String getCalibrationInfo();
-String setCurrentPositionAsZero(char axis);
+String setCurrentPositionAsZero(char axis, bool persist = true);
 
 // Fault.ino
 float readVonVoltage();
@@ -183,6 +190,10 @@ String getPidInfo(char loopType, char axis);
 bool setPidValues(char loopType, char axis, float p, float i, float d, uint8_t source);
 void sleepAxis(char axis);
 bool wakeAxis(char axis);
+String getCurrentDiagnosticInfo();
+String testCurrentZeroVector();
+String startCurrentVoltageTest(bool pwmTest);
+void handleCurrentDiagnostics();
 void sleepAllAxis();
 bool wakeAllAxis();
 String getAxisLimitText(bool upper, bool lower);
@@ -231,6 +242,40 @@ void broadcastRunningStatus();
 // Can.ino; source 3 uses framed classic CAN text commands.
 void setupCAN();
 void handleCAN();
+void flushCanTx(uint32_t timeoutMs);
 void canSendText(const String& msg);
 String getCanInfo();
 void handleBLECommand();
+
+// Damiao-compatible MIT binary transport.
+void canSendFrame(uint32_t id, const uint8_t* data, uint8_t dlc);
+bool handleMitFrame(uint32_t id, const uint8_t* data, uint8_t dlc);
+void resetMitAxis(char axis);
+void stopCanMitAxes();
+void setAxisMitCommand(char axis, float p, float v, float kp, float kd, float torque);
+void runMitControl(BLDCMotor& motor);
+
+extern float aMinPos, aMaxPos;
+String setAPositionLimits(float lower, float upper);
+String rebaseRuntimeTurn(char axis, int turns);
+float getMitDemand(BLDCMotor& motor);
+
+void serviceDamiaoPersistence();
+void loadDamiaoConfig();
+void saveDamiaoConfig();
+
+bool reinitializeMotors();
+
+float getAxisPhaseCurrent(char axis, uint8_t phase);
+
+void sendCompactCurrent(char axis);
+
+extern float aMaxVel, bMaxVel;
+
+extern float bMinPos, bMaxPos;
+
+extern float IfocA, IfocB;
+
+float getAxisPidGain(char axis, uint8_t rid);
+bool setAxisPidGain(char axis, uint8_t rid, float value);
+bool saveCanPidValues();

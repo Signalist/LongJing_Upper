@@ -1,6 +1,10 @@
 #include "FOCMotor.h"
 #include "../../communication/SimpleFOCDebug.h"
 
+// Optional application diagnostic hook; does not alter calibration decisions.
+void __attribute__((weak)) focAlignmentDiagnostic(FOCMotor*, const char*) {}
+unsigned __attribute__((weak)) focAlignmentStepDelayMs(FOCMotor*) { return 2; }
+
 /**
  * Default constructor - setting all variabels to default values
  */
@@ -860,30 +864,38 @@ int FOCMotor::alignSensor() {
   // if unknown natural direction
   if(sensor_direction == Direction::UNKNOWN){
 
+    focAlignmentDiagnostic(this, "scan_start");
     // find natural direction
     // move one electrical revolution forward
     for (int i = 0; i <=500; i++ ) {
       float angle = _3PI_2 + _2PI * i / 500.0f;
       setPhaseVoltage(voltage_align, 0,  angle);
 	    sensor->update();
-      _delay(2);
+      if (i % 50 == 0) focAlignmentDiagnostic(this, "scan_sample");
+      _delay(focAlignmentStepDelayMs(this));
     }
     // take and angle in the middle
     sensor->update();
     float mid_angle = sensor->getAngle();
+    focAlignmentDiagnostic(this, "scan_forward_end");
     // move one electrical revolution backwards
     for (int i = 500; i >=0; i-- ) {
       float angle = _3PI_2 + _2PI * i / 500.0f ;
       setPhaseVoltage(voltage_align, 0,  angle);
 	    sensor->update();
-      _delay(2);
+      if (i % 50 == 0) focAlignmentDiagnostic(this, "scan_sample");
+      _delay(focAlignmentStepDelayMs(this));
     }
     sensor->update();
     float end_angle = sensor->getAngle();
+    focAlignmentDiagnostic(this, "scan_reverse_end");
     // setPhaseVoltage(0, 0, 0);
     _delay(200);
     // determine the direction the sensor moved
     float moved =  fabs(mid_angle - end_angle);
+    SIMPLEFOC_MOTOR_DEBUG("align mid angle: ", mid_angle);
+    SIMPLEFOC_MOTOR_DEBUG("align end angle: ", end_angle);
+    SIMPLEFOC_MOTOR_DEBUG("align moved: ", moved);
     if (moved<MIN_ANGLE_DETECT_MOVEMENT) { // minimum angle to detect movement
       SIMPLEFOC_MOTOR_ERROR("Failed to notice movement");
       return 0; // failed calibration
@@ -912,6 +924,9 @@ int FOCMotor::alignSensor() {
     _delay(700);
     // read the sensor
     sensor->update();
+    // Snapshot the actual static alignment phase and currents. A passing sweep
+    // checks travel, but cannot prove the rotor settled at the commanded phase.
+    focAlignmentDiagnostic(this, "zero_hold_end");
     // get the current zero electric angle
     zero_electric_angle = 0;
     zero_electric_angle = electricalAngle();

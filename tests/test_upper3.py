@@ -59,6 +59,47 @@ class BoardMigrationTest(unittest.TestCase):
         for command in ('"STATC?"', '"SLEEPC"', '"WAKEC"', '"ZC!"'):
             self.assertNotIn(command, (ROOT / "Protocol.ino").read_text(encoding="utf-8"))
 
+    def test_reboot_command_safes_motors_before_restart(self):
+        protocol = (ROOT / "Protocol.ino").read_text(encoding="utf-8")
+        reboot = re.search(r'if \(upperCmd == "REBOOT"\) \{(?P<body>.*?)\n  \}', protocol, re.S)
+        self.assertIsNotNone(reboot)
+        body = reboot.group("body")
+        self.assertLess(body.index("sleepAllAxis();"), body.index('sendReply(source, "OK, REBOOT");'))
+        self.assertLess(body.index('sendReply(source, "OK, REBOOT");'), body.index("ESP.restart();"))
+
+    def test_motor_zero_calibration_keeps_bridges_asleep(self):
+        config = (ROOT / "Config.h").read_text(encoding="utf-8")
+        sketch = (ROOT / "Upper3.0.ino").read_text(encoding="utf-8")
+        motor = (ROOT / "Motor.ino").read_text(encoding="utf-8")
+        self.assertRegex(config, r"#define\s+MOTOR_A_ALIGN_VOLTAGE\s+3\.00f")
+        self.assertIn("motorA.voltage_sensor_align = MOTOR_A_ALIGN_VOLTAGE;", sketch)
+        init_driver = sketch.index("setupDriver(driverA);")
+        self.assertIn("digitalWrite(PIN_A_SLEEP, LOW);", sketch[:init_driver])
+        self.assertIn("digitalWrite(PIN_B_SLEEP, LOW);", sketch[:init_driver])
+        self.assertNotIn("digitalWrite(PIN_A_SLEEP, HIGH);", sketch[:init_driver])
+        self.assertNotIn("digitalWrite(PIN_B_SLEEP, HIGH);", sketch[:init_driver])
+        setup_motor = motor[motor.index('bool setupMotor('):]
+        self.assertLess(setup_motor.index('currentSense.init()'),
+                        setup_motor.index('digitalWrite(axis =='))
+        setup_driver = re.search(r"void setupDriver\(BLDCDriver3PWM& driver\) \{(?P<body>.*?)\n\}", motor, re.S)
+        self.assertIsNotNone(setup_driver)
+        self.assertNotIn("driver.disable()", setup_driver.group("body"))
+
+    def test_sleep_pins_are_application_controlled(self):
+        motor = (ROOT / "Motor.ino").read_text(encoding="utf-8")
+        self.assertIn("BLDCDriver3PWM driverA(PIN_A_U, PIN_A_V, PIN_A_W);", motor)
+        self.assertIn("BLDCDriver3PWM driverB(PIN_B_U, PIN_B_V, PIN_B_W);", motor)
+        wake = re.search(r"bool wakeAxis\(char axis\) \{(?P<body>.*?)\n\}", motor, re.S)
+        self.assertIsNotNone(wake)
+        self.assertIn("digitalWrite(PIN_A_SLEEP, HIGH);", wake.group("body"))
+        self.assertIn("digitalWrite(PIN_B_SLEEP, HIGH);", wake.group("body"))
+
+    def test_fault_query_exposes_raw_pins_when_protection_is_disabled(self):
+        fault = (ROOT / "Fault.ino").read_text(encoding="utf-8")
+        self.assertIn('msg += "A_nFAULT_raw=";', fault)
+        self.assertIn('B_nFAULT_raw=', fault)
+        self.assertIn('msg += "DISABLED, ";', fault)
+
 
 if __name__ == "__main__":
     unittest.main()
