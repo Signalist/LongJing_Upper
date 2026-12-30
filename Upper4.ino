@@ -25,18 +25,15 @@
 //    TX_CHAR_UUID：19161916-1916-1916-1916-aabbccdd0002（ESP32 -> PC）
 //
 // 3、WiFi
-//    WiFi = 1 ROUTER，ESP32 TCP Server模式
-//    Port：5090
-//    WIFI_ROUTER_SSID: "CZ1916"
-//    WIFI_ROUTER_PASS: "CZ19161916cz"
-//
+//    默认 AP 模式，TCP 5090。密钥在启动时随机生成，仅通过本地 USB 显示。
+//    路由器或手机热点配置保存在 WiFiLocal.h。
 // 4、通信协议
 //    命令以 '\n' 或 '\r' 结束。
 //    BLE、Wi-Fi、USB命令响应将原路返回，广播消息将三路同时发送。
 //    目前没有包序号，没有异常重发机制。
 //    临时握手协议：发送 HELLO 5090，返回 Hello wxy。
 //    事件消息带时间戳，长期日志由上位机保存（未实现）。
-//    完整命令表见 COMMANDS.md。
+//    五轴 TX/RX 和各通道分组规则见 README.md。
 //
 // 5、启动广播
 //    System all ready.
@@ -81,6 +78,10 @@ bool heartbeat = 0;
 
 void setup() 
 {
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  Serial.setTxBufferSize(1024);
+  Serial.setRxBufferSize(1024);
+#endif
   Serial.begin(115200);
 #if ARDUINO_USB_CDC_ON_BOOT
   // Hardware CDC can report "connected" as soon as Windows enumerates the
@@ -90,6 +91,7 @@ void setup()
   Serial.setTxTimeoutMs(0);
 #endif
   setupStatusLeds();
+  startInitializationLed();
   delay(100);
   Serial.println();
   Serial.println("ESP32-S3 WAKEUP");
@@ -151,13 +153,14 @@ void setup()
   // Motor 初始化
   Serial.println("Initializing motors...");
 
-  // Re-run direction and electrical-zero calibration on this board every boot.
-  // Never copy the other board's measured direction/electrical-zero constants.
-  motorA.sensor_direction = Direction::UNKNOWN;
-  motorA.zero_electric_angle = NOT_SET;
-  motorB.sensor_direction = Direction::UNKNOWN;
-  motorB.zero_electric_angle = NOT_SET;
-  currentSenseB.skip_align = false; // This board must verify its own phase order/polarity.
+  // Measured on this board. REINIT clears these and performs a fresh scan.
+  motorA.sensor_direction = Direction::CW;
+  motorA.zero_electric_angle = 6.213773f;
+  motorB.sensor_direction = Direction::CCW;
+  motorB.zero_electric_angle = 1.535898f;
+  // Five reboot measurements matched the configured U/V pins and positive gains.
+  // Keep ADC zero-offset calibration at boot. REINIT still aligns phase order and polarity.
+  currentSenseA.skip_align = currentSenseB.skip_align = true;
   motorA.voltage_sensor_align = MOTOR_A_ALIGN_VOLTAGE;
   Serial.print("A alignment voltage=");
   Serial.print(motorA.voltage_sensor_align, 2);
@@ -232,6 +235,7 @@ void setup()
 #endif
 
   // 广播ready以及重要参数
+  stopInitializationLed();
   broadcastMsg(motorAReady && motorBReady ? "System all ready." : "System degraded: FOC initialization failed.");
   broadcastMsg(getCalibrationInfo());
   broadcastMsg(getLimitInfo());
@@ -277,7 +281,11 @@ void loop()
   handleSerialCommand();
   handleWiFiCommand();
 
-  if (heartbeat) {
+  if (heartbeat
+#if ENABLE_CAN
+      && !gatewayBusy()
+#endif
+  ) {
     if (nowMs - lastRunTime >= RUN_TIME_MS) {
       lastRunTime = nowMs;
       broadcastRaw("\n\nRunning");

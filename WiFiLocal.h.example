@@ -1,0 +1,5 @@
+#pragma once
+#define WIFI_ROUTER_SSID           ""
+#define WIFI_ROUTER_PASS           ""
+#define WIFI_PHONE_SSID            ""
+#define WIFI_PHONE_PASS            ""

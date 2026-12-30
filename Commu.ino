@@ -1,4 +1,7 @@
 #include "Globals.h"
+#include "GatewayStreams.h"
+#include <esp_random.h>
+#include <lwip/sockets.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -14,16 +17,28 @@ static QueueHandle_t bleCommands = nullptr;
 BLEServer* bleServer = NULL;
 BLECharacteristic* txCharacteristic = NULL;
 BLECharacteristic* rxCharacteristic = NULL;
-bool bleDeviceConnected = false;
+volatile bool bleDeviceConnected = false;
+volatile uint32_t bleEpoch = 0;
+struct BlePending {
+  uint32_t epoch, received;
+  char text[COMMAND_MAX_LENGTH + 1];
+};
 #endif
 
 #if WIFI_MODE != WIFI_MODE_OFF
 WiFiServer wifiServer(WIFI_TCP_PORT);
 WiFiClient wifiClient;
-String wifiRxBuffer = "";
+static GatewayStream tcpInput;
+static uint32_t tcpEpoch=0;
+static bool tcpOnline=false;
+#if WIFI_MODE == UPPER_WIFI_AP
+static char apKey[17]={};
+#endif
 #endif
 
-String serialRxBuffer = "";
+static GatewayStream usbInput;
+static uint32_t usbEpoch=0;
+static bool usbOnline=false;
 
 // ============================================================
 // BLE 函数
@@ -46,6 +61,7 @@ class ServerCallbacks : public BLEServerCallbacks {
 
   void onDisconnect(BLEServer* server) {
     bleDeviceConnected = false;
+    ++bleEpoch;
     server->getAdvertising()->start();
   }
 };
@@ -53,6 +69,7 @@ class ServerCallbacks : public BLEServerCallbacks {
 class RxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* characteristic) {
     String cmd = characteristic->getValue();
+    if (cmd.length()!=strlen(cmd.c_str())) return;
     cmd.trim();
 
     if (cmd.length() == 0) {
@@ -62,14 +79,14 @@ class RxCallbacks : public BLECharacteristicCallbacks {
     if (cmd.length() > COMMAND_MAX_LENGTH || !bleCommands) {
       bleSendText("ERR, COMMAND_TOO_LONG_OR_UNAVAILABLE"); return;
     }
-    char pending[COMMAND_MAX_LENGTH + 1] = {};
-    cmd.toCharArray(pending, sizeof(pending));
-    if (xQueueSend(bleCommands, pending, 0) != pdTRUE) bleSendText("ERR, COMMAND_QUEUE_FULL");
+    BlePending pending = {bleEpoch, millis(), {}};
+    cmd.toCharArray(pending.text, sizeof(pending.text));
+    if (xQueueSend(bleCommands, &pending, 0) != pdTRUE) bleSendText("ERR, COMMAND_QUEUE_FULL");
   }
 };
 
 void setupBLE() {
-  bleCommands = xQueueCreate(8, COMMAND_MAX_LENGTH + 1);
+  bleCommands = xQueueCreate(8, sizeof(BlePending));
   if (!bleCommands) { Serial.println("BLE queue allocation failed"); return; }
   // Startup-only diagnostics: distinguish prior heap damage from the SDK's
   // IPC stack exhaustion during Bluetooth interrupt allocation.
@@ -79,6 +96,7 @@ void setupBLE() {
                 heap_caps_check_integrity_all(true),
                 ipc0 ? (unsigned)uxTaskGetStackHighWaterMark(ipc0) : 0U);
   BLEDevice::init(DEVICE_NAME);
+  BLEDevice::setMTU(517);
   Serial.printf("BLE initialized: heap_ok=%d, ipc0_stack_free=%u bytes\n",
                 heap_caps_check_integrity_all(true),
                 ipc0 ? (unsigned)uxTaskGetStackHighWaterMark(ipc0) : 0U);
@@ -123,108 +141,140 @@ void setupBLE() {
 // ============================================================
 
 void setupWiFi() {
-#if WIFI_MODE == WIFI_MODE_OFF
-
-  Serial.println("WiFi disabled.");
-
-#elif WIFI_MODE == WIFI_MODE_ROUTER
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_ROUTER_SSID, WIFI_ROUTER_PASS);
-
-  Serial.print("Connecting to router WiFi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(300);
-    Serial.print(".");
-  }
-  Serial.println();
-
-  wifiServer.begin();
-
-  Serial.print("WiFi router connected, IP=");
-  Serial.println(WiFi.localIP());
-
-#elif WIFI_MODE == WIFI_MODE_PHONE
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_PHONE_SSID, WIFI_PHONE_PASS);
-
-  Serial.print("Connecting to phone hotspot");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(300);
-    Serial.print(".");
-  }
-  Serial.println();
-
-  wifiServer.begin();
-
-  Serial.print("WiFi phone hotspot connected, IP=");
-  Serial.println(WiFi.localIP());
-
-#elif WIFI_MODE == WIFI_MODE_AP
-
+#if WIFI_MODE == UPPER_WIFI_AP
+  // Do not activate a publicly known factory password. Local USB only.
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
-
+  static const char alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for(unsigned i=0;i<16;i++) apKey[i]=alphabet[esp_random()&31];
+  if(!WiFi.softAP(WIFI_AP_SSID,apKey,1,0,1)) {
+    apKey[0]=0;Serial.println("WiFi AP failed");return;
+  }
   wifiServer.begin();
-
-  Serial.print("WiFi AP started, IP=");
-  Serial.println(WiFi.softAPIP());
-
+  Serial.print("WiFi AP started, IP=");Serial.println(WiFi.softAPIP());
+#elif WIFI_MODE == WIFI_MODE_ROUTER || WIFI_MODE == WIFI_MODE_PHONE
+  // Never hold up CAN or FOC waiting for a station association.
+  WiFi.mode(WIFI_STA);
+#if WIFI_MODE == WIFI_MODE_ROUTER
+  WiFi.begin(WIFI_ROUTER_SSID,WIFI_ROUTER_PASS);
+#else
+  WiFi.begin(WIFI_PHONE_SSID,WIFI_PHONE_PASS);
+#endif
+#else
+  Serial.println("WiFi disabled.");
 #endif
 }
 
-// Reject an oversized line in its entirety; do not execute its trailing suffix.
-static bool feedCommandLine(char c, String& buffer, bool& discard, uint8_t source) {
-  if (c == '\n' || c == '\r') {
-    if (discard) { discard = false; buffer = ""; return false; }
-    if (buffer.length()) {
-      String command = buffer;
-      buffer = "";
-      handleCommand(command, source);
-      return true;
-    }
-  } else if (!discard) {
-    if (buffer.length() >= COMMAND_MAX_LENGTH || c == 0) {
-      buffer = ""; discard = true;
-      sendReply(source, "ERR, COMMAND_TOO_LONG_OR_INVALID");
-    } else buffer += c;
+#if ENABLE_CAN
+uint32_t gatewayEpoch(uint8_t source) {
+  switch(source) {
+    case 0:return usbEpoch;
+#if ENABLE_BLE
+    case 1:return bleEpoch;
+#endif
+#if WIFI_MODE != WIFI_MODE_OFF
+    case 2:return tcpEpoch;
+#endif
+    default:return 0;
   }
+}
+bool gatewayConnected(uint8_t source) {
+  switch(source) {
+    case 0:return usbOnline && bool(Serial);
+#if ENABLE_BLE
+    case 1:return bleDeviceConnected;
+#endif
+#if WIFI_MODE != WIFI_MODE_OFF
+    case 2:return tcpOnline; // polled separately, without socket work in each FOC cycle
+#endif
+    case 3:return true;
+    default:return false;
+  }
+}
+bool gatewayWrite(uint8_t source,const char* msg) {
+  if (!gatewayConnected(source)) return false;
+  size_t n=strlen(msg);
+  if(n>119) return false;
+#if ENABLE_BLE
+  if(source==1) {bleSendText(String(msg));return true;}
+#endif
+  if(source==3) return queueCanText(String(msg));
+  char out[122]; memcpy(out,msg,n);out[n++]='\r';out[n++]='\n';
+  if(source==0) {
+    return Serial.availableForWrite()>=int(n) &&
+           Serial.write(reinterpret_cast<const uint8_t*>(out),n)==n;
+  }
+#if WIFI_MODE != WIFI_MODE_OFF
+  if(source==2) {
+    // NetworkClient::write retries internally. Never let a slow peer
+    // block the FOC loop or append a later reply to a partial write.
+    if(::send(wifiClient.fd(),out,n,MSG_DONTWAIT)==int(n)) return true;
+    wifiClient.stop();tcpOnline=false;tcpEpoch++;tcpInput.input.reset();
+  }
+#endif
   return false;
 }
+#endif
 
 void handleWiFiCommand() {
 #if WIFI_MODE != WIFI_MODE_OFF
-  static bool discard = false;
-  if (!wifiClient || !wifiClient.connected()) {
-    WiFiClient newClient = wifiServer.available();
-    if (newClient) {
-      wifiClient = newClient;
-      wifiRxBuffer = "";
-      discard = false;
-      broadcastMsg("WiFi client connected");
-      wifiClient.println("Connected to Upper3.0-FOC");
+  static uint32_t lastPoll=0;
+  uint32_t now=millis();
+  if(now==lastPoll) return;
+  lastPoll=now;
+#if WIFI_MODE != UPPER_WIFI_AP
+  static bool listening=false;
+  if(WiFi.status()!=WL_CONNECTED) {
+    if(listening) {
+      wifiClient.stop();wifiServer.end();listening=tcpOnline=false;
+      ++tcpEpoch;tcpInput.input.reset();
+    }
+    return;
+  }
+  if(!listening) {wifiServer.begin();listening=true;}
+#else
+  if(!apKey[0]) return;
+#endif
+  uint8_t probe=0;
+  if(tcpOnline && (!wifiClient.connected() ||
+      (::recv(wifiClient.fd(),&probe,1,MSG_DONTWAIT|MSG_PEEK)==0 && !wifiClient.available()))) {
+    wifiClient.stop();tcpOnline=false;++tcpEpoch;tcpInput.input.reset();
+  }
+  if(!tcpOnline) {
+    WiFiClient client=wifiServer.accept();
+    if(!client) return;
+    wifiClient=client;wifiClient.setNoDelay(true);
+    ++tcpEpoch;tcpOnline=true;tcpInput.input.reset();
+    const char greeting[]="Connected to Upper3.0-FOC\r\n";
+    if(::send(wifiClient.fd(),greeting,sizeof(greeting)-1,MSG_DONTWAIT)!=int(sizeof(greeting)-1)) {
+      wifiClient.stop();tcpOnline=false;return;
     }
   }
-  if (wifiClient && wifiClient.connected()) {
-    for (uint8_t n = 0; n < 64 && wifiClient.available(); ++n) {
-      if (feedCommandLine(wifiClient.read(), wifiRxBuffer, discard, 2)) break;
-    }
-  }
+  tcpInput.service(wifiClient,2);
 #endif
 }
 
 void handleSerialCommand() {
-  static bool discard = false;
-  for (uint8_t n = 0; n < 64 && Serial.available(); ++n) {
-    if (feedCommandLine(Serial.read(), serialRxBuffer, discard, 0)) break;
+  bool connected=bool(Serial);
+  if(usbOnline!=connected) {
+    usbOnline=connected;++usbEpoch;usbInput.input.reset();
+#if WIFI_MODE == UPPER_WIFI_AP
+    if(connected && apKey[0]) Serial.printf("WiFi AP %s TCP %u key %s\r\n",WIFI_AP_SSID,WIFI_TCP_PORT,apKey);
+#endif
   }
+  if(usbOnline) usbInput.service(Serial,0);
 }
-
 
 void handleBLECommand() {
 #if ENABLE_BLE
-  char pending[COMMAND_MAX_LENGTH + 1];
-  if (bleCommands && xQueueReceive(bleCommands, pending, 0) == pdTRUE) handleCommand(String(pending), 1);
+  BlePending pending;
+  if (!bleCommands || xQueueReceive(bleCommands, &pending, 0) != pdTRUE) return;
+  if (!bleDeviceConnected || bleEpoch != pending.epoch || millis() - pending.received > 200) return;
+#if ENABLE_CAN
+  if (!strncmp(pending.text,"TX,",3)) {
+    gatewayTx(1,pending.text,millis()-pending.received);
+    return;
+  }
+#endif
+  handleCommand(String(pending.text), 1);
 #endif
 }

@@ -1,9 +1,16 @@
 param(
+    [ValidateRange(-1,48)][int]$EnablePin = -1,
     [string]$ArduinoCli = 'F:/ARM/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe'
 )
 $ErrorActionPreference = 'Stop'
-$stageRoot = Join-Path (Split-Path $PSScriptRoot -Parent) '.build-upper3-a'
-$sketchPath = Join-Path $stageRoot 'Upper3.0'
+if ($EnablePin -ge 0) {
+    $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Config.h') -Raw
+    $assigned = [regex]::Matches($config,'(?m)^#define\s+PIN_\w+\s+(\d+)') |
+        ForEach-Object { [int]$_.Groups[1].Value }
+    if ($EnablePin -in $assigned) { throw "GPIO $EnablePin is already assigned in Config.h" }
+}
+$stageRoot = Join-Path (Split-Path $PSScriptRoot -Parent) ".build-upper4-gateway-$EnablePin"
+$sketchPath = Join-Path $stageRoot 'Upper4'
 New-Item -ItemType Directory -Force -Path $sketchPath | Out-Null
 Get-ChildItem -LiteralPath $PSScriptRoot -File |
     Where-Object { $_.Extension -in '.ino', '.h' } |
@@ -15,7 +22,8 @@ Get-ChildItem -LiteralPath $PSScriptRoot -File |
             Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
         }
     }
-& $ArduinoCli compile --fqbn 'esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=disabled' `
+& $ArduinoCli compile --jobs 6 --fqbn 'esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=disabled' `
+    --build-property "compiler.cpp.extra_flags=-DUPPER4_ENABLE_PIN=$EnablePin" `
     --libraries (Join-Path $PSScriptRoot 'libraries') `
     --build-property 'compiler.c.elf.extra_flags=-Wl,--wrap=xTaskCreatePinnedToCore' `
     --build-path (Join-Path $stageRoot 'build') $sketchPath

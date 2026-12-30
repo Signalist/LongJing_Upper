@@ -16,21 +16,27 @@
 
 // 1 = 启用 nFAULT / VON 故障检测与保护
 // 0 = 关闭故障检测，程序忽略故障并持续运行
-#define ENABLE_FAULT_CHECK         0
+// Keep the stock wrist profile until a real active-low interlock pin is specified.
+#ifndef UPPER4_ENABLE_PIN
+#define UPPER4_ENABLE_PIN (-1)
+#endif
+#define ENABLE_FAULT_CHECK (UPPER4_ENABLE_PIN >= 0)
 
 // 是否打开WIFI/模式选择
-#define WIFI_MODE                  0
+#ifndef WIFI_MODE
+#define WIFI_MODE                  3
+#endif
 #define WIFI_MODE_OFF              0   // WIFI关闭
 #define WIFI_MODE_ROUTER           1   // ESP32与上位机在同一路由器
 #define WIFI_MODE_PHONE            2   // ESP32连接上位机热点
-#define WIFI_MODE_AP               3   // 上位机连接ESP32热点
+#define UPPER_WIFI_AP               3   // 上位机连接ESP32热点
 
 // 回传是否加上时间戳
 #define IF_TIMESTAMP               1
 
 // // 0 = 上电后保持 SLEEP，需要 WAKE 指令才允许运动
 // // 1 = 上电后自动 WAKE
-#define AUTO_WAKE_ON_BOOT          1
+#define AUTO_WAKE_ON_BOOT (UPPER4_ENABLE_PIN < 0)
 
 // ============================================================
 // 电机参数和控制限制
@@ -115,7 +121,6 @@ static constexpr float B_CURRENT_PID_DEFAULT[3] = {3.0f, 300.0f, 0.0f};
 // ============================================================
 
 #define DEVICE_NAME                "Upper3.0-FOC"
-
 #define SERVICE_UUID               "19161916-1916-1916-1916-aabbccdd0000"
 #define RX_CHAR_UUID               "19161916-1916-1916-1916-aabbccdd0001"
 #define TX_CHAR_UUID               "19161916-1916-1916-1916-aabbccdd0002"
@@ -131,14 +136,17 @@ static constexpr float B_CURRENT_PID_DEFAULT[3] = {3.0f, 300.0f, 0.0f};
 // WiFi 参数
 // ============================================================
 
-#define WIFI_ROUTER_SSID           "CZ1916"
-#define WIFI_ROUTER_PASS           "CZ19161916cz"
-
-#define WIFI_PHONE_SSID            "YourPhoneHotspot"
-#define WIFI_PHONE_PASS            "YourPhonePassword"
+// Optional local credentials. AP mode generates a fresh key at boot.
+#if WIFI_MODE == WIFI_MODE_ROUTER || WIFI_MODE == WIFI_MODE_PHONE
+#if __has_include("WiFiLocal.h")
+#include "WiFiLocal.h"
+#else
+#error "Copy WiFiLocal.h.example to WiFiLocal.h and configure the selected network"
+#endif
+#endif
 
 #define WIFI_AP_SSID               "Upper3.0-FOC"
-#define WIFI_AP_PASS               "19168888"
+// Default AP key is generated per boot, printed on local USB only.
 
 #define WIFI_TCP_PORT              5090
 
@@ -185,7 +193,7 @@ static constexpr float B_CURRENT_PID_DEFAULT[3] = {3.0f, 300.0f, 0.0f};
 #define PIN_LED1                   21
 #define PIN_LED2                   47
 #define LED1_TOGGLE_INTERVAL_MS    500UL
-#define LED2_HOLD_TIME_MS          500UL
+#define LED2_HOLD_TIME_MS          50UL
 
 // ============================================================
 // 运行模式定义

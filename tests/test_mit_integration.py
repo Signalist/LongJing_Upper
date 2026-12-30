@@ -20,6 +20,7 @@ class FakeSerial:
         return data
 
 
+@unittest.skipUnless(REFERENCE.is_file(), "External DM_CAN.py reference is absent")
 class MitIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,3 +1,10 @@
 tmp/
 __pycache__/
 *.py[cod]
+/motor_velocity_cycle.py
+/upper_can.py
+/Upper3.0_CAN报文表-10.29.xlsx
+/WiFiLocal.h
+/*.inspect.ndjson
+/outputs/
+/.vscode/

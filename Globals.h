@@ -74,16 +74,26 @@ extern Preferences zeroPrefs;
 extern BLEServer* bleServer;
 extern BLECharacteristic* txCharacteristic;
 extern BLECharacteristic* rxCharacteristic;
-extern bool bleDeviceConnected;
+extern volatile bool bleDeviceConnected;
+extern volatile uint32_t bleEpoch;
+#endif
+
+#if ENABLE_CAN
+bool gatewayBusy();
+void gatewayMalformed(uint8_t source);
+bool gatewayReject(uint8_t source);
+void gatewayTx(uint8_t source, const char* cmd, uint32_t age);
+void gatewayError(uint8_t source, const char* reason);
+uint32_t gatewayEpoch(uint8_t source);
+bool gatewayConnected(uint8_t source);
+bool gatewayWrite(uint8_t source, const char* msg);
 #endif
 
 #if WIFI_MODE != WIFI_MODE_OFF
 extern WiFiServer wifiServer;
 extern WiFiClient wifiClient;
-extern String wifiRxBuffer;
 #endif
 
-extern String serialRxBuffer;
 
 // ============================================================
 // Flash 零位运行变量
@@ -222,6 +232,8 @@ void handleSerialCommand();
 
 // Led.ino
 void setupStatusLeds();
+void startInitializationLed();
+void stopInitializationLed();
 void updateStatusLeds();
 void markCommunicationActivity();
 

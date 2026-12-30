@@ -97,11 +97,11 @@ int BLDCMotor::init() {
     }
   }
 
-  _delay(500);
+  _delay(200);
   // enable motor
   SIMPLEFOC_MOTOR_DEBUG("Enable driver.");
   enable();
-  _delay(500);
+  _delay(200);
   motor_status = FOCMotorStatus::motor_uncalibrated;
   return 1;
 }

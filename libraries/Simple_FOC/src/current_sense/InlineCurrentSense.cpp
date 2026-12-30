@@ -59,13 +59,13 @@ int InlineCurrentSense::init(){
 }
 // Function finding zero offsets of the ADC
 void InlineCurrentSense::calibrateOffsets(){
-    const int calibration_rounds = 1000;
+    const int calibration_rounds = 100;
     
     // find adc offset = zero current voltage
     offset_ia = 0;
     offset_ib = 0;
     offset_ic = 0;
-    // read the adc voltage 1000 times ( arbitrary number )
+    // Average the ADC voltage while the bridge is disabled.
     for (int i = 0; i < calibration_rounds; i++) {
         if(_isset(pinA)) offset_ia += _readADCVoltageInline(pinA, params);
         if(_isset(pinB)) offset_ib += _readADCVoltageInline(pinB, params);

@@ -226,7 +226,7 @@ String getSingleAxisStatus(char axis) {
   msg += prefix + "_MAX_POS=";
   msg += String(maxPos, 4);
   msg += ", " + prefix + "_MIN_POS=";
-  msg += String(minPos, 4);
+  msg += isinf(minPos) && minPos < 0 ? String("-inf") : String(minPos, 4);
   msg += ", " + prefix + "_MAX_VEL=";
   msg += String(maxVel, 4);
   msg += ", " + prefix + "_MAX_IQ=";
@@ -269,7 +269,7 @@ String getCommInfo() {
   msg += "WIFI=router";
 #elif WIFI_MODE == WIFI_MODE_PHONE
   msg += "WIFI=phone_hotspot";
-#elif WIFI_MODE == WIFI_MODE_AP
+#elif WIFI_MODE == UPPER_WIFI_AP
   msg += "WIFI=ap";
 #endif
 
@@ -277,7 +277,7 @@ String getCommInfo() {
   msg += ((wifiClient && wifiClient.connected()) ? "connected" : "waiting");
 
   msg += ", WIFI_IP=";
-#if WIFI_MODE == WIFI_MODE_AP
+#if WIFI_MODE == UPPER_WIFI_AP
   msg += WiFi.softAPIP().toString();
 #else
   msg += WiFi.localIP().toString();
@@ -334,6 +334,28 @@ String getLimitInfo() {
   msg += (isinf(bMaxPos) ? String(bMaxPos < 0 ? "-inf" : "inf") : String(bMaxPos, 4));
   msg += ",\n";
 
+  for (int i = 0; i < 2; ++i) {
+    const char axis = i == 0 ? 'A' : 'B';
+    const float* ranges = mitRanges[mitAxisIndex(axis)];
+    msg += axis;
+    msg += "_P_MAX=";
+    msg += String(ranges[0], 4);
+    msg += ", ";
+    msg += axis;
+    msg += "_V_MAX=";
+    msg += String(ranges[1], 4);
+    msg += ", ";
+    msg += axis;
+    msg += "_T_MAX=";
+    msg += String(ranges[2], 4);
+    msg += ",\n";
+  }
+
+  msg += "IfocA=";
+  msg += String(IfocA, 4);
+  msg += ", IfocB=";
+  msg += String(IfocB, 4);
+  msg += ",\n";
   msg += "VON_MIN=";
   msg += String(VON_MIN, 2);
   msg += ", VON_MAX=";
@@ -465,6 +487,11 @@ static bool parseCommandNumber(String text, float& value) {
 }
 
 void handleCommand(String cmd, uint8_t source) {
+#if ENABLE_CAN
+  // BLE/fragmented CAN deliver a complete record. Serial/TCP first assemble lines.
+  if (cmd.startsWith("TX,")) { gatewayTx(source,cmd.c_str(),0); return; }
+  if (gatewayReject(source)) return;
+#endif
   if (cmd.length() > COMMAND_MAX_LENGTH) { sendReply(source, "ERR, COMMAND_TOO_LONG"); return; }
   cmd.trim();
 
@@ -494,10 +521,12 @@ void handleCommand(String cmd, uint8_t source) {
   }
 
   if (upperCmd == "REINIT") {
+    startInitializationLed();
     sleepAllAxis();
     sendReply(source, "REINIT, START");
     if (source == 3) flushCanTx(100);
     bool ok = reinitializeMotors();
+    stopInitializationLed();
     sendReply(source, ok ? "OK, REINIT, AWAKE" : "ERR, REINIT_FAILED, SLEEP");
     return;
   }
@@ -518,6 +547,16 @@ void handleCommand(String cmd, uint8_t source) {
     return;
   }
 
+
+  if (upperCmd == "ZHA?" || upperCmd == "ZHB?") {
+    const bool isA = upperCmd == "ZHA?";
+    BLDCMotor& motor = isA ? motorA : motorB;
+    String msg = isA ? "A" : "B";
+    msg += "_dir=" + String((int)motor.sensor_direction);
+    msg += ", ezero=" + String(motor.zero_electric_angle, 6);
+    sendReply(source, msg);
+    return;
+  }
 
   if (upperCmd == "ZH?") {
     const float relativeA = getRelativePosA();
